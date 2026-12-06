@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  MPLBACKEND: Agg
+
+jobs:
+  lint:
+    name: Lint (ruff + mypy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Ruff
+        run: ruff check .
+
+      - name: Mypy
+        run: mypy src/
+
+  test:
+    name: Tests (pytest)
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # Les tests utilisent un dataset synthétique et un MLflow local dans tmp_path :
+      # ni réseau, ni serveur MLflow, ni artifacts/ requis.
+      - name: Pytest
+        run: pytest tests/ -v --tb=short --junit-xml=test-results.xml
+
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-test-results
+          path: test-results.xml
+          if-no-files-found: ignore
+
+  validate-shap:
+    name: SHAP contract (train + monitoring)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # fetch_openml télécharge credit-g dans data/ : cache pour limiter les appels réseau.
+      - name: Cache OpenML dataset
+        uses: actions/cache@v4
+        with:
+          path: data/
+          key: openml-credit-g-v1
+
+      - name: Train model (downloads German Credit from OpenML)
+        run: python -m src.train
+
+      - name: Monitoring without drift must exit 0
+        run: |
+          set +e
+          python -m src.monitoring.run_monitoring --drift none --no-report
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            echo "::error::run_monitoring --drift none a renvoyé $code (1 = dérive, 2 = référence incohérente avec le bundle)"
+            exit 1
+          fi
+
+      - name: PSI must be exactly 0 on the reference itself
+        run: |
+          python - <<'EOF'
+          import json, sys
+          report = json.load(open("artifacts/psi_report.json", encoding="utf-8"))
+          print(f"status={report['status']} max_psi={report['max_psi']:.3e}")
+          if report["status"] != "stable" or report["max_psi"] > 1e-9:
+              sys.exit("::error::PSI non nul sur la référence : explications SHAP non reproductibles")
+          EOF
+
+      - name: API smoke test on the trained bundle
+        run: |
+          python - <<'EOF'
+          import math, sys
+          from fastapi.testclient import TestClient
+          from src.api import app
+          from src.data import load_german_credit
+
+          X, _ = load_german_credit("data")
+          with TestClient(app) as client:
+              assert client.get("/health").json()["status"] == "ok"
+              row = {k: v if isinstance(v, str) else float(v) for k, v in X.iloc[0].items()}
+              body = client.post("/predict", json=row).json()
+          factors = body["top3_shap_factors"]
+          assert len(factors) == 3, body
+          mags = [abs(f["shap_value"]) for f in factors]
+          assert mags == sorted(mags, reverse=True), body
+          for f in factors:
+              expected = "increases_risk" if f["shap_value"] > 0 else "decreases_risk"
+              assert f["direction"] == expected, f
+          print(body)
+          EOF
+
+      - name: Upload monitoring artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shap-contract
+          path: |
+            artifacts/psi_report.json
+            artifacts/feature_names.json
+          if-no-files-found: ignore

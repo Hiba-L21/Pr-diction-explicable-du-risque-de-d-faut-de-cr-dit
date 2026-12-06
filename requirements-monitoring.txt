@@ -1,0 +1,4 @@
+# Dépendances optionnelles : rapport HTML de dérive (src/monitoring/evidently_report.py)
+# Sans elles, run_monitoring calcule le PSI et saute le rapport Evidently.
+-r requirements.txt
+evidently==0.7.23

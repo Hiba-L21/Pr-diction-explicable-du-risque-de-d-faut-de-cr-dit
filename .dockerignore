@@ -1,0 +1,22 @@
+# Contexte de build minimal : seuls src/, requirements-api.txt et artifacts/bundle.pkl servent.
+.git/
+.github/
+.venv/
+venv/
+mlruns/
+mlartifacts/
+notebooks/
+tests/
+data/
+artifacts/*.npy
+artifacts/*.html
+artifacts/*.json
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+test-results.xml
