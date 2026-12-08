@@ -25,7 +25,7 @@ from src.monitoring.psi import (
     shap_drift_summary,
     summarize_drift,
 )
-from src.monitoring.run_monitoring import EXIT_DRIFT, EXIT_ERROR, EXIT_OK, main
+from src.monitoring.run_monitoring import EXIT_DRIFT, EXIT_ERROR, EXIT_OK, main, to_level
 from src.monitoring.simulate_drift import (
     DRIFT_LEVELS,
     DriftConfig,
@@ -190,12 +190,29 @@ def test_feature_layout(bundle) -> None:
     assert len(layout.numeric) == 2
 
 
-def test_no_drift_reproduces_reference(bundle, reference_features) -> None:
-    prod_features, prod_shap = simulate_production(bundle, reference_features, "none")
-    np.testing.assert_array_equal(prod_features, reference_features)
-    ref_shap = compute_shap_on_features(bundle, reference_features)
-    summary = shap_drift_summary(ref_shap, prod_shap, bundle.feature_names)
-    assert summary["max_psi"] == pytest.approx(0.0, abs=1e-12)
+def test_no_alert_without_drift(bundle, credit_split) -> None:
+    """Contrôle négatif réaliste : référence = SHAP du train (800), production = test
+    jamais vu (200) sans perturbation. Même population mais autre échantillon :
+    PSI moyen faible (< 0.10), aucune feature en dérive, et chaque PSI strictement
+    positif (pas un zéro artificiel). Une feature isolée peut passer en « warning »
+    par simple bruit d'échantillonnage (sur credit-g réel : age ≈ 0.12)."""
+    X_train, X_test, _, _ = credit_split
+    preprocessor = bundle.pipeline.named_steps["preprocessor"]
+    train_features = np.asarray(preprocessor.transform(X_train), dtype=float)
+    test_features = np.asarray(preprocessor.transform(X_test), dtype=float)
+    ref_shap = compute_shap_on_features(bundle, train_features)
+
+    prod_features, prod_shap = simulate_production(bundle, test_features, "none")
+    np.testing.assert_array_equal(prod_features, test_features)  # "none" = aucune perturbation
+    assert (len(ref_shap), len(prod_shap)) == (800, 200)
+
+    ref_raw, names = to_level(bundle, ref_shap, "raw")
+    prod_raw, _ = to_level(bundle, prod_shap, "raw")
+    summary = shap_drift_summary(ref_raw, prod_raw, names)
+    psis = [info["psi"] for info in summary["features"].values()]
+    assert summary["n_drift"] == 0 and summary["status"] != "drift"  # pas d'alerte
+    assert all(psi > 0.0 for psi in psis), psis  # pas de zéro exact
+    assert 0.0 < float(np.mean(psis)) < 0.10, psis
 
 
 def test_perturbation_keeps_valid_encoding(bundle, reference_features, rng) -> None:

@@ -75,11 +75,14 @@ service, car `bundle.pkl` est un pickle.
    ré-ajusté dans chaque pli (pas de fuite de données).
 3. Fit final, évaluation sur la validation.
 4. SHAP (`TreeExplainer`, espace log-odds) sur la validation ; vérification de l'additivité.
+   SHAP de **référence** pour le monitoring calculées sur tout le **train** (800 lignes).
 5. MLflow : paramètres, métriques (AUC, F1, précision, rappel…), importance SHAP globale,
    summary plot et bar plot, modèle sklearn, bundle, fichiers de référence.
-6. `artifacts/` : `bundle.pkl`, `reference_shap.npy`, `reference_features.npy`, `feature_names.json`.
+6. `artifacts/` : `bundle.pkl`, `reference_shap.npy` / `reference_features.npy` (train, 800),
+   `holdout_features.npy` (validation, 200, base de la production simulée), `feature_names.json`.
 
-Résultats actuels : **AUC CV 0.790 ± 0.039**, **AUC validation 0.792**, **F1 validation 0.619**,
+Résultats actuels (`max_depth=3`) : **AUC CV 0.792 ± 0.040**, **AUC validation 0.796**,
+**F1 validation 0.602** (précision 0.55, rappel 0.67),
 erreur d'additivité SHAP ≈ 3e-6.
 
 ---
@@ -144,8 +147,8 @@ Chemin du bundle : `artifacts/bundle.pkl` par défaut, surchargeable via `CREDIT
 ## Monitoring des explications
 
 On ne surveille pas les features mais **la distribution des SHAP values**, en comparant la
-référence (validation, au moment de l'entraînement) à un jeu de production simulé :
-bruit gaussien sur les numériques (arrondis, car entiers dans credit-g) et remplacement
+référence (SHAP du **train**, 800 lignes) à un jeu de production simulé à partir de la
+**validation jamais vue** (200 lignes) : bruit gaussien sur les numériques (arrondis, car entiers dans credit-g) et remplacement
 aléatoire de modalités, puis recalcul des SHAP avec l'explainer du bundle.
 
 | PSI | Statut |
@@ -174,9 +177,13 @@ Statut global : WARNING — PSI max = 0.1493 (credit_amount), 0 en dérive, 2 en
 
 | `--drift` | Statut global observé | PSI max | Code de sortie |
 |---|---|---|---|
-| `none` | stable | 0.000 | 0 |
-| `moderate` | warning | ≈ 0.15 | 0 |
-| `severe` | drift | ≈ 0.99 | 1 |
+| `none` | warning (age seul) | ≈ 0.12 (moyenne ≈ 0.045) | 0 |
+| `moderate` | warning | ≈ 0.16 | 0 |
+| `severe` | drift | ≈ 0.74 | 1 |
+
+Sans dérive, le PSI n'est pas nul : la production (validation) est un autre échantillon de la
+même population que la référence (train). Le PSI moyen reste < 0.10 et aucune feature n'est
+en dérive ; une feature isolée peut passer en `warning` par bruit d'échantillonnage (n = 200).
 
 Codes de sortie : `0` pas de dérive, `1` au moins une feature en dérive, `2` artefacts absents
 ou référence incohérente avec le bundle (évite une fausse alerte si le modèle a été ré-entraîné
@@ -203,7 +210,8 @@ temporaire). Ils couvrent notamment :
 - la cohérence du **signe** (un facteur de risque connu a une SHAP > 0) et de la **magnitude**
   (une feature de bruit pèse moins qu'un vrai signal) ;
 - le format de l'API, les erreurs 422 / 503, le tri du top 3 ;
-- le PSI (nul sur des données identiques, croissant avec la dérive, quasi symétrique)
+- le PSI (nul sur des données identiques, croissant avec la dérive, quasi symétrique ;
+  train 800 vs test 200 sans dérive : PSI moyen < 0.10 mais > 0)
   et les codes de sortie du monitoring.
 
 ---
@@ -216,7 +224,7 @@ Déclenchée sur `push` et `pull_request` vers `main` :
 2. **test** : `pytest tests/ -v --tb=short --junit-xml=test-results.xml` (rapport JUnit en artifact)
 3. **validate-shap**, le « contrat SHAP » :
    - `python -m src.train` (seul job qui accède au réseau, pour OpenML ; dataset en cache) ;
-   - `run_monitoring --drift none` doit renvoyer 0, avec un PSI exactement nul ;
+   - `run_monitoring --drift none` doit renvoyer 0, avec un PSI moyen dans ]0, 0.10[ ;
    - smoke test de l'API sur le bundle réellement entraîné.
 
    Si un changement de code rend les explications non reproductibles ou incohérentes, la CI échoue.

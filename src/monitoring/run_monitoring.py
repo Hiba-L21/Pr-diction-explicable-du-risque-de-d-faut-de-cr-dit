@@ -1,9 +1,11 @@
 """Monitoring de la dérive des explications SHAP (référence vs production simulée).
 
 Étapes :
-    1. Charge le bundle, ``reference_features.npy`` et ``reference_shap.npy``.
+    1. Charge le bundle, ``reference_features.npy`` / ``reference_shap.npy`` (jeu
+       d'entraînement) et ``holdout_features.npy`` (validation, jamais vue au fit).
     2. Vérifie que la référence est cohérente avec le bundle (sinon : faux positifs).
-    3. Génère un jeu de production simulé (``--drift none|moderate|severe``).
+    3. Génère un jeu de production simulé à partir de la validation
+       (``--drift none|moderate|severe``) ; ``none`` donne un PSI faible mais non nul.
     4. Calcule le PSI par feature SHAP et affiche un tableau.
     5. Écrit ``psi_report.json`` et, si Evidently est installé, ``drift_report.html``.
 
@@ -41,6 +43,7 @@ from src.monitoring.psi import DriftSummary, shap_drift_summary
 from src.monitoring.simulate_drift import (
     DRIFT_LEVELS,
     compute_shap_on_features,
+    load_production_base,
     load_reference,
     save_production,
     simulate_production,
@@ -133,7 +136,8 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
         )
         return EXIT_ERROR
 
-    prod_features, prod_shap = simulate_production(bundle, ref_features, args.drift, args.seed)
+    base_features = load_production_base(artifacts, fallback=ref_features)
+    prod_features, prod_shap = simulate_production(bundle, base_features, args.drift, args.seed)
     save_production(prod_features, prod_shap, artifacts)
 
     ref_lvl, names = to_level(bundle, ref_shap, args.level)

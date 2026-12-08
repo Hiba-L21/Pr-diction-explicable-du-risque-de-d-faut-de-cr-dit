@@ -8,7 +8,8 @@ Pipeline :
     4. Fit final sur tout le train, évaluation sur la validation.
     5. SHAP ``TreeExplainer`` sur la validation, importance globale, summary plots.
     6. Logging MLflow (params, métriques, plots, modèle, bundle modèle + explainer).
-    7. Sauvegarde de ``reference_shap.npy`` pour le monitoring (PSI).
+    7. Référence monitoring : SHAP du **train** (``reference_shap.npy``) et features
+       de la validation (``holdout_features.npy``), base de la production simulée.
 
 Usage :
     python -m src.train
@@ -46,6 +47,7 @@ from xgboost import XGBClassifier
 from src.bundle import ModelBundle, save_bundle
 from src.config import (
     FEATURE_NAMES_NAME,
+    HOLDOUT_FEATURES_NAME,
     MODEL_BUNDLE_NAME,
     REFERENCE_FEATURES_NAME,
     REFERENCE_SHAP_NAME,
@@ -231,12 +233,17 @@ def save_shap_plots(shap_result: ShapResult, output_dir: Path, max_display: int 
 # Persistance
 # --------------------------------------------------------------------------- #
 def save_reference_data(
-    shap_result: ShapResult, feature_names: list[str], output_dir: Path
+    reference: ShapResult,
+    feature_names: list[str],
+    output_dir: Path,
+    holdout_features: pd.DataFrame | None = None,
 ) -> dict[str, Path]:
     """Sauvegarde les données de référence pour le monitoring PSI.
 
-    - ``reference_shap.npy``     : SHAP values de la validation
+    - ``reference_shap.npy``     : SHAP values du jeu d'entraînement (référence)
     - ``reference_features.npy`` : features transformées correspondantes
+    - ``holdout_features.npy``   : features transformées de la validation, jamais vues
+      au fit : base de la production simulée (sans dérive, PSI faible mais non nul)
     - ``feature_names.json``     : ordre des colonnes
     """
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -245,8 +252,11 @@ def save_reference_data(
         "features": output_dir / REFERENCE_FEATURES_NAME,
         "names": output_dir / FEATURE_NAMES_NAME,
     }
-    np.save(paths["shap"], shap_result.values)
-    np.save(paths["features"], shap_result.features.to_numpy())
+    np.save(paths["shap"], reference.values)
+    np.save(paths["features"], reference.features.to_numpy())
+    if holdout_features is not None:
+        paths["holdout"] = output_dir / HOLDOUT_FEATURES_NAME
+        np.save(paths["holdout"], holdout_features.to_numpy())
     paths["names"].write_text(json.dumps(feature_names, indent=2), encoding="utf-8")
     return paths
 
@@ -349,7 +359,13 @@ def run_training(
         )
 
         # ---- Référence monitoring -------------------------------------------
-        ref_paths = save_reference_data(shap_result, feature_names, config.artifacts_dir)
+        # Référence = SHAP sur tout le train (plus d'observations -> bins de PSI
+        # plus stables) ; la validation, jamais vue au fit, sert de production.
+        reference = compute_shap_values(pipeline, X_train)
+        mlflow.log_param("n_reference", len(X_train))
+        ref_paths = save_reference_data(
+            reference, feature_names, config.artifacts_dir, holdout_features=shap_result.features
+        )
         for p in ref_paths.values():
             mlflow.log_artifact(str(p), artifact_path="reference")
 

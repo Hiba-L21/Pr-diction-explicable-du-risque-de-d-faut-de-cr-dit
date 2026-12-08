@@ -106,14 +106,19 @@ jobs:
             exit 1
           fi
 
-      - name: PSI must be exactly 0 on the reference itself
+      # Référence = train (800), production = validation jamais vue (200), sans perturbation :
+      # PSI faible mais non nul (bruit d'échantillonnage). Un PSI exactement nul trahirait
+      # une production identique à la référence (contrôle négatif sans valeur).
+      - name: PSI without drift must be low but non-zero (train vs unseen holdout)
         run: |
           python - <<'EOF'
           import json, sys
           report = json.load(open("artifacts/psi_report.json", encoding="utf-8"))
-          print(f"status={report['status']} max_psi={report['max_psi']:.3e}")
-          if report["status"] != "stable" or report["max_psi"] > 1e-9:
-              sys.exit("::error::PSI non nul sur la référence : explications SHAP non reproductibles")
+          psis = [f["psi"] for f in report["features"].values()]
+          mean_psi = sum(psis) / len(psis)
+          print(f"status={report['status']} mean_psi={mean_psi:.4f} max_psi={report['max_psi']:.4f}")
+          if report["n_drift"] > 0 or not 0.0 < mean_psi < 0.10 or min(psis) <= 0.0:
+              sys.exit("::error::PSI sans dérive hors de ]0, 0.10[ ou feature en dérive")
           EOF
 
       - name: API smoke test on the trained bundle

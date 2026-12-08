@@ -115,7 +115,8 @@ def test_run_training_end_to_end(synthetic_credit, fast_config) -> None:
     ref = np.load(result.reference_shap_path)
     names = json.loads((fast_config.artifacts_dir / "feature_names.json").read_text())
     assert ref.shape[1] == len(names)
-    assert ref.shape[0] == int(len(synthetic_credit[0]) * fast_config.test_size)
+    n = len(synthetic_credit[0])
+    assert ref.shape[0] == n - int(n * fast_config.test_size)  # référence = train
 
     # Bundle rechargeable : modèle + explainer cohérents
     bundle = load_bundle(result.bundle_path)

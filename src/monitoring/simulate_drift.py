@@ -1,7 +1,8 @@
 """Génère un jeu de « production » simulé, avec une dérive contrôlée.
 
-On part des features de référence **déjà transformées** (one-hot, telles que
-vues par le modèle : ``reference_features.npy``) puis on les perturbe :
+On part des features **déjà transformées** (one-hot, telles que vues par le
+modèle) du jeu de validation tenu à l'écart (``holdout_features.npy``, jamais vu
+au fit) puis on les perturbe :
 
 - numériques   : bruit gaussien ``N(0, (intensité · σ_ref)²)``, borné à 0 si la
   colonne est positive en référence (durée, montant, âge...) ;
@@ -13,8 +14,11 @@ Les SHAP values de production sont ensuite **recalculées** avec l'explainer du
 bundle : c'est la distribution des explications qu'on monitore, pas celle
 des features.
 
-Les lignes ne sont pas rééchantillonnées : avec ``--drift none`` la production
-est identique à la référence (PSI = 0), ce qui sert de contrôle négatif.
+La référence est le jeu d'**entraînement** (``reference_shap.npy``, ~800 lignes) ;
+avec ``--drift none`` la production est la validation non perturbée (~200 lignes) :
+même population, autre échantillon, donc PSI faible (< 0.10) mais non nul — un
+contrôle négatif réaliste. Les anciens artefacts sans ``holdout_features.npy``
+retombent sur ``reference_features.npy`` (PSI exactement nul sans dérive).
 
 Usage :
     python -m src.monitoring.simulate_drift --drift moderate
@@ -33,6 +37,7 @@ import numpy as np
 from src.bundle import ModelBundle, load_bundle
 from src.config import (
     ARTIFACTS_DIR,
+    HOLDOUT_FEATURES_NAME,
     MODEL_BUNDLE_NAME,
     REFERENCE_FEATURES_NAME,
     REFERENCE_SHAP_NAME,
@@ -136,23 +141,24 @@ def compute_shap_on_features(bundle: ModelBundle, features: np.ndarray) -> np.nd
 
 def simulate_production(
     bundle: ModelBundle,
-    reference_features: np.ndarray,
+    base_features: np.ndarray,
     drift: DriftLevel | DriftConfig = "moderate",
     seed: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Perturbe les features de référence et recalcule les SHAP values.
+    """Perturbe ``base_features`` (en pratique : la validation tenue à l'écart) et
+    recalcule les SHAP values.
 
     Returns:
         ``(production_features, production_shap)``
     """
     config = DRIFT_LEVELS[drift] if isinstance(drift, str) else drift
-    if reference_features.shape[1] != len(bundle.feature_names):
+    if base_features.shape[1] != len(bundle.feature_names):
         raise ValueError(
-            f"reference_features a {reference_features.shape[1]} colonnes, le modèle en attend "
+            f"base_features a {base_features.shape[1]} colonnes, le modèle en attend "
             f"{len(bundle.feature_names)} : artefacts de référence et bundle désynchronisés ?"
         )
     rng = np.random.default_rng(seed)
-    production = perturb_features(reference_features, feature_layout(bundle), config, rng)
+    production = perturb_features(base_features, feature_layout(bundle), config, rng)
     return production, compute_shap_on_features(bundle, production)
 
 
@@ -165,6 +171,27 @@ def load_reference(artifacts_dir: Path = ARTIFACTS_DIR) -> tuple[np.ndarray, np.
             f"Artefacts de référence absents : {missing}. Lancez `python -m src.train`."
         )
     return np.load(paths[0]), np.load(paths[1])
+
+
+def load_production_base(
+    artifacts_dir: Path = ARTIFACTS_DIR, fallback: np.ndarray | None = None
+) -> np.ndarray:
+    """Features de départ de la production simulée : ``holdout_features.npy``.
+
+    Si le fichier est absent (artefacts antérieurs), renvoie ``fallback`` (les
+    features de référence) avec un warning ; sans fallback -> ``FileNotFoundError``.
+    """
+    path = artifacts_dir / HOLDOUT_FEATURES_NAME
+    if path.exists():
+        return np.load(path)
+    if fallback is None:
+        raise FileNotFoundError(f"{path} absent. Lancez `python -m src.train`.")
+    logger.warning(
+        "%s absent : la production simulée part de la référence (PSI nul sans dérive). "
+        "Relancez `python -m src.train` pour un contrôle négatif réaliste.",
+        path.name,
+    )
+    return fallback
 
 
 def save_production(
@@ -188,7 +215,8 @@ def main(argv: list[str] | None = None) -> None:
 
     bundle = load_bundle(args.artifacts_dir / MODEL_BUNDLE_NAME)
     ref_features, _ = load_reference(args.artifacts_dir)
-    prod_features, prod_shap = simulate_production(bundle, ref_features, args.drift, args.seed)
+    base = load_production_base(args.artifacts_dir, fallback=ref_features)
+    prod_features, prod_shap = simulate_production(bundle, base, args.drift, args.seed)
     path = save_production(prod_features, prod_shap, args.artifacts_dir)
     print(f"Production simulée ({args.drift}) : {prod_shap.shape} -> {path}")
 

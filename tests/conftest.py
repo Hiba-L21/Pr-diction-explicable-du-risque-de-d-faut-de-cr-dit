@@ -14,18 +14,23 @@ from fastapi.testclient import TestClient
 from src.api import create_app
 from src.bundle import ModelBundle, build_bundle, save_bundle
 from src.config import TrainConfig, default_xgb_params
-from src.data import split_feature_types
+from src.data import split_feature_types, train_val_split
 from src.train import build_pipeline
 
 
 @pytest.fixture(scope="session")
 def synthetic_credit() -> tuple[pd.DataFrame, pd.Series]:
-    """400 lignes, signal connu : ``checking_status == '<0'`` et ``duration`` élevé
-    augmentent le risque de défaut ; ``age`` est du bruit pur."""
-    rng = np.random.default_rng(0)
-    n = 400
-    checking = rng.choice(["<0", "0<=X<200", ">=200", "no checking"], size=n)
-    purpose = rng.choice(["radio/tv", "new car", "education"], size=n)
+    """1000 lignes (comme credit-g), signal connu : ``checking_status == '<0'``
+    et ``duration`` élevé augmentent le risque de défaut ; ``age`` est du bruit pur."""
+    # seed 4 : tirage typique (PSI moyen sans dérive ~0.05, comme sur credit-g réel)
+    rng = np.random.default_rng(4)
+    n = 1000
+    # Proportions non uniformes, proches de credit-g : une dérive catégorielle
+    # (tirage uniforme des modalités) modifie alors réellement la distribution.
+    checking = rng.choice(
+        ["<0", "0<=X<200", ">=200", "no checking"], size=n, p=[0.27, 0.27, 0.06, 0.40]
+    )
+    purpose = rng.choice(["radio/tv", "new car", "education"], size=n, p=[0.55, 0.35, 0.10])
     duration = rng.integers(4, 72, size=n).astype(float)
     age = rng.integers(19, 75, size=n).astype(float)
     logit = -1.5 + 2.0 * (checking == "<0") + 0.05 * (duration - 24)
@@ -37,14 +42,24 @@ def synthetic_credit() -> tuple[pd.DataFrame, pd.Series]:
 
 
 @pytest.fixture(scope="session")
-def bundle(synthetic_credit) -> ModelBundle:
-    """Bundle entraîné sur le dataset synthétique (sans MLflow ni réseau)."""
+def credit_split(
+    synthetic_credit,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    """Même split que ``src.train`` : ``(X_train, X_test, y_train, y_test)``, 800 / 200."""
     X, y = synthetic_credit
-    cat, num = split_feature_types(X)
+    return train_val_split(X, y, test_size=0.2, random_state=42)
+
+
+@pytest.fixture(scope="session")
+def bundle(credit_split) -> ModelBundle:
+    """Bundle entraîné sur le train synthétique uniquement (sans MLflow ni réseau) :
+    les 200 lignes de test restent inédites, comme en production."""
+    X_train, _, y_train, _ = credit_split
+    cat, num = split_feature_types(X_train)
     params = {**default_xgb_params(), "n_estimators": 50, "max_depth": 3}
     pipeline = build_pipeline(cat, num, params)
-    pipeline.fit(X, y)
-    return build_bundle(pipeline, list(X.columns), model_version="test-version")
+    pipeline.fit(X_train, y_train)
+    return build_bundle(pipeline, list(X_train.columns), model_version="test-version")
 
 
 @pytest.fixture(scope="session")

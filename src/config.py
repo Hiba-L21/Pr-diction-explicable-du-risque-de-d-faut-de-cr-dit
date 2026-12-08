@@ -17,6 +17,8 @@ POSITIVE_LABEL: str = "bad"  # défaut de crédit = classe positive (1)
 MODEL_BUNDLE_NAME: str = "bundle.pkl"
 REFERENCE_SHAP_NAME: str = "reference_shap.npy"
 REFERENCE_FEATURES_NAME: str = "reference_features.npy"
+# Features (one-hot) du jeu tenu à l'écart : base de la production simulée
+HOLDOUT_FEATURES_NAME: str = "holdout_features.npy"
 FEATURE_NAMES_NAME: str = "feature_names.json"
 
 
@@ -24,7 +26,9 @@ def default_xgb_params() -> dict[str, Any]:
     """Hyperparamètres XGBoost par défaut (raisonnables pour ~1000 lignes)."""
     return {
         "n_estimators": 300,
-        "max_depth": 4,
+        # 3 plutôt que 4 : meilleure AUC CV sur credit-g (0.7924 vs 0.7902, 5 folds,
+        # seed 42 ; 0.7816 vs 0.7800 en moyenne sur 5 seeds de CV)
+        "max_depth": 3,
         "learning_rate": 0.05,
         "subsample": 0.8,
         "colsample_bytree": 0.8,
